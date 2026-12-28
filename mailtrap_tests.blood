@@ -107,6 +107,7 @@ test "the parts of a message" {
     assert p.from == "Jörg <a@x.com>" && p.subject == "é é end"
     assert p.text == "plain=20" && p.html == "<b>é</b>!"
     assert read_mail("Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\naGVs\nbG8=\n", "X").text == "hello"
+    assert read_mail("Content-Type: multipart/mixed; boundary=B\n\n--B\nContent-Type: text/plain\n\ncut\n", "X").text == "cut"
     assert read_mail("no message", "X").text == "no message"
 }
 

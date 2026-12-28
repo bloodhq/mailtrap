@@ -55,7 +55,7 @@ pub struct Caught {
 pub fn Caught.line(c: Caught) -> str {
     let m = c.message
     let who = if m.instance == "" { "" } else { " [${plain(m.instance)}]" }
-    "#${m.id}$who from ${plain(m.mail_from)} to ${plain(std.text.join(m.rcpt_to, ", "))}: \"${plain(m.subject)}\""
+    "#${m.id}$who from ${if m.mail_from == "" { "<>" } else { plain(m.mail_from) }} to ${plain(std.text.join(m.rcpt_to, ", "))}: \"${plain(m.subject)}\""
 }
 
 /// `s` with `?` for the characters that could do something to a terminal.

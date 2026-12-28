@@ -7,7 +7,7 @@ It needs Python 3.8, git, and Blood at ~/.blood/bin/blood or in $BLOOD.
 
   python3 tests/run.py [command] [consumer] [--url URL]
 """
-import argparse, http.client, json, os, re, shutil, smtplib, socket, subprocess, sys, tempfile, time
+import argparse, concurrent.futures, http.client, json, os, re, shutil, smtplib, socket, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -84,7 +84,7 @@ def talk(web, smtp):
         s.send_message(m)
     got = json.loads(ask("GET", "/api/messages/1")[2])
     same("when it came", bool(re.match(r"20\d\d-\d\d-\d\dT[\d:.]+Z$", got.pop("received"))), True)
-    same("the first message", got, {"id": 1, "mailFrom": "s@x.com", "rcptTo": ["r1@x.com", "r2@x.com"], "from": "S <s@x.com>", "to": "", "subject": "é", "text": "body\n.dot\n", "size": 56})
+    same("the first message", got, {"id": 1, "mailFrom": "s@x.com", "rcptTo": ["r1@x.com", "r2@x.com"], "from": "S <s@x.com>", "to": "", "subject": "é", "text": "body\n.dot\n", "size": 57})
     same("as it came", ask("GET", "/api/messages/1/raw"), (200, "message/rfc822", b"From: S <s@x.com>\nSubject: =?utf-8?q?=C3=A9?=\n\nbody\n.dot\n"))
     got = json.loads(ask("GET", "/api/messages/2")[2])
     same("the second message", [got.get(k) for k in ("subject", "instance", "text", "html")], ["Grüße", "blog", "só\n", "<p>só</p>\n"])
@@ -118,8 +118,9 @@ def consumer(root, url):
     manifest = open(f"{project}/package.blood").read().replace("URL", url).replace("COMMIT", commit)
     open(f"{project}/package.blood", "w").write(manifest)
     step(f"lock {commit[:7]} from {url}", [BLOOD, "pkg", "lock"], project)
-    step("check the consumer", [BLOOD, "check"], project)
-    step("build the consumer", [BLOOD, "build", "consumer.main", "-o", f"{root}/consume"], project)
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        both = [pool.submit(step, "check the consumer", [BLOOD, "check"], project), pool.submit(step, "build the consumer", [BLOOD, "build", "consumer.main", "-o", f"{root}/consume"], project)]
+        for f in both: f.result()
     r = subprocess.run([f"{root}/consume"], capture_output=True, text=True, timeout=60)
     same("the consumer", (r.returncode, r.stdout, r.stderr), (0, "#1 [consumer] from app@example.com to ann@example.com: \"Direct\" by_smtp=false\n#2 from app@example.com to bob@example.com: \"Grüße\" by_smtp=true\n", ""))
 

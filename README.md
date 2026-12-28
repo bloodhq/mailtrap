@@ -1,3 +1,114 @@
 # blood-mailtrap
 
-A local mail server for development, written in [Blood](https://github.com/anomalyco/blood): it accepts any login and message, and shows the messages on an inbox page. The code is still in BloodBase and is being split out.
+A mail server for development, written in [Blood](https://github.com/anomalyco/blood) 0.0.25. It accepts any login and message over SMTP, delivers nothing, and shows the messages on a web page with a JSON API. It is a command, and a package named `mailtrap` for Blood programs.
+
+## Run it
+
+From a checkout, with Blood and Clang 16 or later:
+
+```bash
+blood build command.main -o out/mailtrap
+```
+
+```bash
+out/mailtrap
+```
+
+The inbox is at <http://127.0.0.1:8025>, and programs send their mail to 127.0.0.1, port 1025, without TLS. Any user and password will do, with PLAIN or LOGIN. It prints a line for each message and runs until Ctrl-C. `--web` and `--smtp` change the addresses:
+
+```bash
+out/mailtrap --web 127.0.0.1:9025 --smtp 127.0.0.1:9026
+```
+
+Anyone who can reach the two ports can read and delete the mail. An address such as `:8025` is open to the network.
+
+## API
+
+| Request | Answer |
+|---|---|
+| `GET /api/messages` | The messages, newest first, without `text` and `html` |
+| `GET /api/messages/1` | One message |
+| `GET /api/messages/1/raw` | The message with its headers |
+| `DELETE /api/messages` | Deletes all messages |
+
+```json
+{
+  "id": 1,
+  "received": "2026-12-28T17:15:48.123Z",
+  "mailFrom": "app@example.com",
+  "rcptTo": ["ann@example.com"],
+  "from": "App <app@example.com>",
+  "to": "ann@example.com",
+  "subject": "Hello",
+  "text": "Hello Ann",
+  "html": "<p>Hello Ann</p>",
+  "size": 312
+}
+```
+
+`mailFrom` and `rcptTo` are what the client gave the server, so Bcc recipients are in `rcptTo`. `from`, `to`, `cc`, `replyTo` and `subject` come from the headers. `cc`, `replyTo`, `instance`, `text` and `html` are left out when they are empty.
+
+When several programs share an inbox, each can put its name in the header `X-Mailtrap-Instance`. The page then shows the name as `instance` and can filter by it.
+
+## Use it in a program
+
+In `package.blood`, with the address of this repository and the commit you want:
+
+```blood
+deps: [
+    Dep {
+        name: "mailtrap"
+        source: .Git { url: "URL", rev: "COMMIT" }
+        caps: [.Clock, .Net]
+    }
+]
+```
+
+Then run `blood pkg lock`.
+
+The program provides a `mailtrap.Program`, and runs `serve` on a thread of its own:
+
+```blood
+layer Mine: mailtrap.Program needs { std.sys.Stdio } {
+    fn next() -> Option<mailtrap.Mail> { .None }
+    fn caught(mail: mailtrap.Caught) { std.sys.Stdio.eprintln(mail.line()) }
+    fn stopping() -> bool { false }
+}
+
+fn trap() needs { std.sys.Clock, std.sys.Net, std.sys.Stdio } fails { mailtrap.Failed } {
+    let on = mailtrap.listen(mailtrap.Options {})?
+    let box = mailtrap.Inbox {}
+    provide { Mine } { mailtrap.serve(on, mut box) }
+}
+```
+
+- `next` gives the trap a message without SMTP.
+- `caught` is called for each message.
+- `serve` returns once `stopping` is true.
+
+`listen` fails with `Failed { address, message }`, for example when a port is taken. With port 0 it takes a free one, and `on.smtp` and `on.web` have the addresses. `serve(mailtrap.Listeners {}, mut box)` runs without ports, only with what `next` gives. `Inbox` has `header`, the header with the program's name, and `page`, the HTML of the web page.
+
+[tests/consumer](tests/consumer) is a whole program that sends itself a message with [`mail`](https://github.com/benallfree/blood-mail) and stops.
+
+## Limits
+
+- No TLS or STARTTLS, so a client that requires TLS can't send to it.
+- Messages are in memory only. It keeps the last 500 and forgets all of them when it stops.
+- A connection that sends more than 64 MB without the end of a message is closed.
+- `/raw` has LF line ends in messages that came over SMTP.
+- It doesn't check the `Host` header. A website that points its own name at 127.0.0.1 (DNS rebinding) may be able to read the inbox while it runs.
+- Attachments are only in `/raw`.
+
+## Tests
+
+```bash
+blood test
+```
+
+```bash
+python3 tests/run.py
+```
+
+The second builds the command and sends it mail with Python's `smtplib`. It also builds [tests/consumer](tests/consumer) as a separate project that uses the last commit of this package.
+
+[tests/compare.py](tests/compare.py) gives two running traps the same SMTP lines and requests and compares their answers. The other one is the Go trap in [PocketOne](https://github.com/pocketonehq/pocketone), `ext/mailtrap`, which this one follows.

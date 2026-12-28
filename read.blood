@@ -121,17 +121,24 @@ priv fn parts_of(body: str, mark: str) -> Vec<str> {
         let bare = trim_blank(line)
         if bare == "--$mark" || bare == "--$mark--" {
             if from is .Some(start) {
-                let end = at
-                if end > start && body.byte(end - 1) == '\n' { end -= 1 }
-                if end > start && body.byte(end - 1) == '\r' { end -= 1 }
-                out.push(body[start..end].clone())
+                out.push(without_end(body, start, at))
             }
             if bare != "--$mark" { return out }
             from = .Some(next)
         }
         at = next
     }
+    // The last line is missing.
+    if from is .Some(start) { if start < body.len() { out.push(without_end(body, start, body.len())) } }
     out
+}
+
+/// `s[from..to]` without the line end it may have.
+priv fn without_end(s: str, from: u64, to: u64) -> str {
+    let end = to
+    if end > from && s.byte(end - 1) == '\n' { end -= 1 }
+    if end > from && s.byte(end - 1) == '\r' { end -= 1 }
+    s[from..end].clone()
 }
 
 /// Quoted-printable text, or with `word` the Q form of a header, where `_` is a space.
