@@ -2,7 +2,7 @@
 
 A mail server for development, written in [Blood](https://github.com/anomalyco/blood) 0.0.25. It accepts any login and message over SMTP, delivers nothing, and shows the messages on a web page with a JSON API. It is a package named `mailtrap` for Blood programs, and a command that [runs without writing one](#run-the-command).
 
-![The inbox with three messages, one of them open](docs/inbox.jpg)
+![The inbox with three messages, one of them open](docs/inbox.webp)
 
 ## Install
 
