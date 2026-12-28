@@ -1,0 +1,171 @@
+namespace mailtrap
+
+// One connection: what came, what is to be sent, and where an SMTP client is.
+
+/// A connection that sends more than this without the end of a message is closed.
+const LARGEST: u64 = 64000000
+
+/// What an SMTP client is expected to send next.
+@derive(Copy, Eq)
+enum Expects { Command, Name, Password, Letter }
+
+struct Conn {
+    fd: i32 = -1
+    smtp: bool
+    rx: std.bytes.Bytes
+    tx: std.bytes.Bytes
+    expects: Expects = .Command
+    from: str = ""
+    to: Vec<str> = []
+    /// The lines of the message so far.
+    raw: std.bytes.Bytes
+    ends: bool = false
+}
+
+fn conn(fd: i32, smtp: bool) -> Conn {
+    let c = Conn { fd, smtp, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), raw: std.bytes.Bytes.new() }
+    if smtp { c.say("220 trap ESMTP (development mail catcher, nothing is delivered)") }
+    c
+}
+
+priv fn Conn.say(mut c: Conn, line: str) { c.tx.push_str("$line\r\n") }
+
+/// The next whole line that came, without its end.
+priv fn Conn.line(mut c: Conn) -> Option<str> {
+    let end = std.bytes.find_byte(c.rx, 0, c.rx.len(), '\n')
+    if end >= c.rx.len() { return .None }
+    let text = std.text.from_utf8_lossy(c.rx.view_range(0, end))
+    c.rx.consume(end + 1)
+    .Some(if text.ends_with("\r") { text[0..text.len() - 1].clone() } else { text })
+}
+
+/// Does what the client asked for so far. The program's mail goes first, so that a page sees what was sent before it.
+fn Conn.go_on(mut c: Conn, mut box: Inbox) needs { Program, std.sys.Clock } {
+    box.take()
+    while !c.ends {
+        if !c.smtp { if !c.request(mut box) { break } } else if c.expects == .Letter { if !c.letter(mut box) { break } } else {
+            let line = c.line() ?? break
+            c.command(line)
+        }
+    }
+}
+
+/// One HTTP request. False when it isn't whole yet.
+priv fn Conn.request(mut c: Conn, mut box: Inbox) -> bool {
+    let end = std.bytes.find(c.rx.view_of(), 0, c.rx.len(), std.bytes.of_str("\r\n\r\n"))
+    if end >= c.rx.len() { return false }
+    let lines = std.text.from_utf8_lossy(c.rx.view_range(0, end)).split("\n")
+    c.rx.consume(end + 4)
+    let first = lines[0].trim().split(" ")
+    if first.len() < 3 {
+        c.tx.push_str("HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request")
+        c.ends = true
+        return true
+    }
+    let path = first[1].split("?")[0].clone()
+    for line in lines {
+        let low = std.text.ascii_lower_str(line)
+        // No request of the page has a body, so the connection ends after one that does.
+        if (low.starts_with("connection:") && low.contains("close")) || low.starts_with("content-length:") || low.starts_with("transfer-encoding:") { c.ends = true }
+    }
+    if first[2].starts_with("HTTP/1.0") { c.ends = true }
+    let p = box.answer(first[0], path)
+    c.tx.push_str("HTTP/1.1 ${p.status}\r\n${p.more}")
+    if p.kind != "" { c.tx.push_str("Content-Type: ${p.kind}\r\nContent-Length: ${p.body.len()}\r\n") }
+    if c.ends { c.tx.push_str("Connection: close\r\n") }
+    c.tx.push_str("\r\n")
+    if first[0] != "HEAD" { c.tx.push_bytes(p.body) }
+    true
+}
+
+/// Moves the whole lines of a message to `raw`, up to a line with only a dot. False when that hasn't come yet.
+priv fn Conn.letter(mut c: Conn, mut box: Inbox) -> bool needs { Program, std.sys.Clock } {
+    let at: u64 = 0
+    let whole = false
+    while !whole {
+        let end = std.bytes.find_byte(c.rx, at, c.rx.len(), '\n')
+        if end >= c.rx.len() { break }
+        let line = c.rx.view_range(at, end)
+        if line.len() > 0 && line[line.len() - 1] == '\r' { line = line[0..line.len() - 1] }
+        at = end + 1
+        if line.len() == 1 && line[0] == '.' {
+            whole = true
+            continue
+        }
+        c.raw.push_bytes(if line.len() > 0 && line[0] == '.' { line[1..line.len()] } else { line })
+        c.raw.push_byte('\n')
+    }
+    c.rx.consume(at)
+    if !whole { return false }
+    let raw = std.bytes.Bytes.into_vec(std.mem.replace(mut c.raw, std.bytes.Bytes.new()))
+    let n = box.catch_one(Mail { from: c.from.clone(), to: c.to.clone(), raw }, true)
+    c.say("250 2.0.0 ok: queued as $n")
+    c.from = ""
+    c.to = []
+    c.expects = .Command
+    true
+}
+
+/// One line of an SMTP client. Any user and password will do.
+priv fn Conn.command(mut c: Conn, line: str) {
+    if c.expects == .Name {
+        c.say("334 UGFzc3dvcmQ6")
+        c.expects = .Password
+        return
+    }
+    if c.expects == .Password {
+        c.say("235 2.7.0 accepted")
+        c.expects = .Command
+        return
+    }
+    let cut = std.text.find_from(line, " ", 0) ?? line.len()
+    let arg: str = if cut < line.len() { line[cut + 1..line.len()].clone() } else { "" }
+    match std.text.ascii_upper_str(line[0..cut].clone()) {
+        "EHLO" => c.say("250-trap\r\n250-8BITMIME\r\n250-AUTH PLAIN LOGIN\r\n250 SIZE 26214400")
+        "HELO" => c.say("250 trap")
+        "AUTH" => if std.text.ascii_upper_str(arg).trim() == "LOGIN" {
+            c.say("334 VXNlcm5hbWU6")
+            c.expects = .Name
+        } else if std.text.ascii_upper_str(arg).starts_with("LOGIN ") {
+            // The name came with the command.
+            c.say("334 UGFzc3dvcmQ6")
+            c.expects = .Password
+        } else if !arg.contains(" ") {
+            c.say("334 ")
+            c.expects = .Password
+        } else { c.say("235 2.7.0 accepted") }
+        "MAIL" => {
+            c.from = address_in(arg)
+            c.to = []
+            c.say("250 2.1.0 ok")
+        }
+        "RCPT" => {
+            c.to.push(address_in(arg))
+            c.say("250 2.1.5 ok")
+        }
+        "DATA" => if c.to.len() == 0 { c.say("503 5.5.1 RCPT first") } else {
+            c.say("354 end with <CRLF>.<CRLF>")
+            c.expects = .Letter
+        }
+        "RSET" => {
+            c.from = ""
+            c.to = []
+            c.say("250 ok")
+        }
+        "NOOP" => c.say("250 ok")
+        "QUIT" => {
+            c.say("221 bye")
+            c.ends = true
+        }
+        _ => c.say("502 5.5.2 not implemented")
+    }
+}
+
+/// The address in `FROM:<a@b> SIZE=1` or `TO:<a@b>`.
+fn address_in(arg: str) -> str {
+    let open = std.text.find_from(arg, "<", 0) ?? arg.len()
+    let close = std.text.find_from(arg, ">", open) ?? arg.len()
+    if close < arg.len() { return arg[open + 1..close].clone() }
+    let colon = std.text.find_from(arg, ":", 0) ?? return ""
+    arg[colon + 1..arg.len()].trim().clone()
+}

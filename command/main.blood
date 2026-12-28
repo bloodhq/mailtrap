@@ -1,0 +1,50 @@
+namespace command
+
+const HELP: str = """
+    mailtrap [--smtp ADDRESS] [--web ADDRESS]
+
+    Takes any login and message over SMTP, delivers nothing, and shows the messages on a web page.
+
+      --smtp ADDRESS   where mail programs connect (127.0.0.1:1025)
+      --web ADDRESS    where the page and its API are (127.0.0.1:8025)
+
+    """
+
+/// Prints a line for each message.
+layer Printing: mailtrap.Program needs { std.sys.Stdio } {
+    fn next() -> Option<mailtrap.Mail> { .None }
+    fn caught(mail: mailtrap.Caught) { say("${mail.line()}\n") }
+    fn stopping() -> bool { false }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) ?? () }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let options = mailtrap.Options {}
+        let args = std.os.args()
+        let i: u64 = 0
+        while i < args.len() {
+            if args[i] == "--help" || args[i] == "-h" {
+                say(HELP)
+                return 0
+            }
+            if (args[i] != "--smtp" && args[i] != "--web") || i + 1 == args.len() {
+                std.sys.Stdio.eprintln("mailtrap: can't use `${args[i]}`; see mailtrap --help")
+                return 2
+            }
+            if args[i] == "--smtp" { options.smtp = args[i + 1].clone() } else { options.web = args[i + 1].clone() }
+            i += 2
+        }
+        let on = try { mailtrap.listen(options)? } catch {
+            mailtrap.Failed { address, message } => {
+                std.sys.Stdio.eprintln("mailtrap: $address: $message")
+                return 1
+            }
+        }
+        say("Inbox http://${on.web}, SMTP ${on.smtp}. Mail is caught, not delivered.\n")
+        let box = mailtrap.Inbox {}
+        provide { Printing } { mailtrap.serve(on, mut box) }
+        0
+    }
+}

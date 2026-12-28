@@ -1,0 +1,5 @@
+/// The package is at the top, so that other projects can name this repository as its source. `command` is the program.
+Workspace {
+    members: [".", "command"]
+    toolchain: "0.0.25"
+}

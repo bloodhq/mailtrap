@@ -1,0 +1,237 @@
+namespace mailtrap
+
+// Reading a message: the headers that the inbox shows, and its first text and HTML parts.
+
+/// What the inbox knows of a message.
+struct Parts {
+    pub from: str = ""
+    pub to: str = ""
+    pub cc: str = ""
+    pub reply_to: str = ""
+    pub subject: str = ""
+    pub instance: str = ""
+    pub text: str = ""
+    pub html: str = ""
+}
+
+fn read_mail(raw: str, instance: str) -> Parts {
+    let p = Parts {}
+    let .Some(at) = read_headers(raw) else {
+        p.text = raw.clone()
+        return p
+    }
+    let (headers, start) = at
+    p.from = words(header(headers, "From"))
+    p.to = words(header(headers, "To"))
+    p.cc = words(header(headers, "Cc"))
+    p.reply_to = words(header(headers, "Reply-To"))
+    p.subject = words(header(headers, "Subject"))
+    p.instance = header(headers, instance)
+    walk(mut p, headers, raw[start..raw.len()].clone(), 0)
+    p
+}
+
+/// `s` without the spaces and tabs at both ends.
+priv fn trim_blank(s: str) -> str { std.text.trim_bytes(s, { c => c == ' ' || c == '\t' }).clone() }
+
+/// The line from `at` without its end, and where the next one starts.
+priv fn line_at(s: str, at: u64) -> (str, u64) {
+    let end = std.text.find_from(s, "\n", at) ?? s.len()
+    let stop = if end > at && s.byte(end - 1) == '\r' { end - 1 } else { end }
+    (s[at..stop].clone(), std.num.min(end + 1, s.len()))
+}
+
+/// The headers, with their long lines put together, and where the body starts. `None` for what isn't a message.
+priv fn read_headers(s: str) -> Option<(Vec<(str, str)>, u64)> {
+    let out: Vec<(str, str)> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let (line, next) = line_at(s, at)
+        at = next
+        if line == "" { return .Some((out, at)) }
+        if line.starts_with(" ") || line.starts_with("\t") {
+            if out.len() == 0 { return .None }
+            let last = out.len() - 1
+            out[last] = (out[last].0.clone(), "${out[last].1} ${trim_blank(line)}")
+            continue
+        }
+        let colon = std.text.find_from(line, ":", 0) ?? return .None
+        if colon == 0 { return .None }
+        out.push((line[0..colon].clone(), trim_blank(line[colon + 1..line.len()].clone())))
+    }
+    if out.len() == 0 { .None } else { .Some((out, at)) }
+}
+
+priv fn header(all: Vec<(str, str)>, name: str) -> str {
+    for h in all { if h.0.eq_ignore_ascii_case(name) { return h.1.clone() } }
+    ""
+}
+
+/// Adds the first text and HTML of a part and of the parts in it.
+priv fn walk(mut p: Parts, headers: Vec<(str, str)>, body: str, depth: u64) {
+    if depth > 10 { return }
+    let given = header(headers, "Content-Type")
+    let (kind, mark) = if given == "" { ("text/plain", "") } else { media_type(given) }
+    if kind.starts_with("multipart/") {
+        for part in parts_of(body, mark) {
+            let .Some(at) = read_part(part) else { return }
+            walk(mut p, at.0, part[at.1..part.len()].clone(), depth + 1)
+        }
+        return
+    }
+    if !kind.starts_with("text/") || std.text.ascii_lower_str(header(headers, "Content-Disposition")).starts_with("attachment") { return }
+    let text: str = match std.text.ascii_lower_str(header(headers, "Content-Transfer-Encoding")) {
+        "quoted-printable" => unquoted(body, false)
+        "base64" => std.text.from_utf8_lossy(std.enc.base64_decode_vec(std.bytes.of_str(body.replace("\r", "").replace("\n", "")), std.enc.Base64.Standard) ?? [])
+        _ => body.clone()
+    }
+    if kind == "text/html" && p.html == "" { p.html = text.clone() }
+    if kind == "text/plain" && p.text == "" { p.text = text }
+}
+
+/// A part may have no headers at all.
+priv fn read_part(part: str) -> Option<(Vec<(str, str)>, u64)> {
+    if part.starts_with("\r\n") { return .Some(([], 2)) }
+    if part.starts_with("\n") { return .Some(([], 1)) }
+    read_headers(part)
+}
+
+/// The type in lower case, and what separates the parts of a multipart.
+priv fn media_type(given: str) -> (str, str) {
+    let end = std.text.find_from(given, ";", 0) ?? given.len()
+    let kind = std.text.ascii_lower_str(given[0..end].trim())
+    let at = std.text.find_fold_from(given, "boundary=", end) ?? return (kind, "")
+    let from = at + 9
+    if from < given.len() && given.byte(from) == '"' {
+        let close = std.text.find_from(given, "\"", from + 1) ?? given.len()
+        return (kind, given[from + 1..close].clone())
+    }
+    let stop = std.text.find_from(given, ";", from) ?? given.len()
+    (kind, given[from..stop].trim().clone())
+}
+
+/// What is between the lines `--mark`, without the line end before each.
+priv fn parts_of(body: str, mark: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if mark == "" { return out }
+    let from: Option<u64> = .None
+    let at: u64 = 0
+    while at < body.len() {
+        let (line, next) = line_at(body, at)
+        let bare = trim_blank(line)
+        if bare == "--$mark" || bare == "--$mark--" {
+            if from is .Some(start) {
+                let end = at
+                if end > start && body.byte(end - 1) == '\n' { end -= 1 }
+                if end > start && body.byte(end - 1) == '\r' { end -= 1 }
+                out.push(body[start..end].clone())
+            }
+            if bare != "--$mark" { return out }
+            from = .Some(next)
+        }
+        at = next
+    }
+    out
+}
+
+/// Quoted-printable text, or with `word` the Q form of a header, where `_` is a space.
+priv fn unquoted(s: str, word: bool) -> str {
+    let b = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '_' && word {
+            out.push_byte(' ')
+            i += 1
+            continue
+        }
+        if b[i] != '=' {
+            out.push_byte(b[i])
+            i += 1
+            continue
+        }
+        // A line that goes on.
+        let end = i + 1
+        while end < b.len() && (b[end] == ' ' || b[end] == '\t' || b[end] == '\r') { end += 1 }
+        if end < b.len() && b[end] == '\n' {
+            i = end + 1
+            continue
+        }
+        if i + 2 < b.len() {
+            let high = std.enc.hex_nibble(b[i + 1]) ?? 16
+            let low = std.enc.hex_nibble(b[i + 2]) ?? 16
+            if high < 16 && low < 16 {
+                out.push_byte(high * 16 + low)
+                i += 3
+                continue
+            }
+        }
+        out.push_byte('=')
+        i += 1
+    }
+    out.into_str_lossy()
+}
+
+/// A header's value with its encoded words (`=?utf-8?q?...?=`) as text. As it is when it has a charset that isn't known.
+priv fn words(s: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    let after_word = false
+    loop {
+        let start = std.text.find_from(s, "=?", at) ?? break
+        let one = word_at(s, start)
+        if one is .Some(w) {
+            let .Some(text) = w.0 else { return s.clone() }
+            let gap: str = s[at..start].clone()
+            // The space between two words isn't part of the text.
+            if !after_word || gap.trim() != "" { out.push(gap) }
+            out.push(text)
+            at = w.1
+            after_word = true
+        } else {
+            out.push(s[at..start + 2])
+            at = start + 2
+            after_word = false
+        }
+    }
+    out.push(s[at..s.len()])
+    out
+}
+
+/// The encoded word that starts at `start`: its text, `None` for an unknown charset, and where it ends.
+priv fn word_at(s: str, start: u64) -> Option<(Option<str>, u64)> {
+    let a = std.text.find_from(s, "?", start + 2) ?? return .None
+    if a + 2 >= s.len() || s.byte(a + 2) != '?' { return .None }
+    let end = std.text.find_from(s, "?=", a + 3) ?? return .None
+    let way = s.byte(a + 1) | 32
+    let data: str = s[a + 3..end].clone()
+    if way != 'q' && way != 'b' { return .None }
+    let charset = std.text.ascii_lower_str(s[start + 2..a].clone())
+    if charset != "utf-8" && charset != "us-ascii" && charset != "iso-8859-1" { return .Some((.None, end + 2)) }
+    if charset == "iso-8859-1" {
+        let bytes = if way == 'b' { std.enc.base64_decode_vec(std.bytes.of_str(data), std.enc.Base64.Standard) ?? return .None } else { latin(data) }
+        let text: str = ""
+        for b in bytes { text.push(std.text.from_scalar(b.to_u32())) }
+        return .Some((.Some(text), end + 2))
+    }
+    if way == 'q' { return .Some((.Some(unquoted(data, true)), end + 2)) }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(data), std.enc.Base64.Standard) ?? return .None
+    .Some((.Some(std.text.from_utf8_lossy(bytes)), end + 2))
+}
+
+/// The bytes of a Q word.
+priv fn latin(s: str) -> Vec<u8> {
+    let b = std.bytes.of_str(s)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '=' && i + 2 < b.len() {
+            out.push((std.enc.hex_nibble(b[i + 1]) ?? 0) * 16 + (std.enc.hex_nibble(b[i + 2]) ?? 0))
+            i += 3
+            continue
+        }
+        out.push(if b[i] == '_' { ' ' } else { b[i] })
+        i += 1
+    }
+    out
+}

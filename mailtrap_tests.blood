@@ -1,0 +1,123 @@
+namespace mailtrap
+
+/// Keeps the lines of what was caught.
+layer Lines(lines: std.sync.Channel<str>): Program {
+    fn next() -> Option<Mail> { .None }
+    fn caught(mail: Caught) { let _ = lines.send(mail.line()) }
+    fn stopping() -> bool { true }
+}
+
+const LETTER: str = "From: Support <support@example.com>\r\nTo: user@example.com\r\nSubject: Reset your password\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"B\"\r\n\r\n--B\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nClick here.\r\n--B\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>Click <a href=3D\"https://x\">here</a>.</p>\r\n--B--\r\n"
+
+priv fn letter(more: str = "", instance: str = "") -> Mail {
+    Mail { from: "support@example.com", to: ["user@example.com", "hidden@example.com"], raw: std.bytes.of_str("$more$LETTER"), instance: instance.clone() }
+}
+
+priv fn body(a: Answer) -> str { std.text.from_utf8_lossy(a.body) }
+
+test "a message from the program" {
+    provide { std.sys.Clock.Fixed } {
+        let box = Inbox {}
+        assert box.add(letter("", "Acme")) == 1
+        assert box.add(letter("x-mailtrap-instance: blog\r\n", "Acme")) == 2
+        let m = box.mails[0].message.clone()
+        assert m.instance == "Acme" && m.subject == "Reset your password" && m.from == "Support <support@example.com>"
+        assert m.html == "<p>Click <a href=\"https://x\">here</a>.</p>" && m.text == "Click here."
+        assert m.mail_from == "support@example.com" && std.text.join(m.rcpt_to, ",") == "user@example.com,hidden@example.com"
+        assert m.size == LETTER.len() && !box.mails[0].by_smtp
+        assert box.mails[1].message.instance == "blog"
+        assert box.mails[0].line() == "#1 [Acme] from support@example.com to user@example.com, hidden@example.com: \"Reset your password\""
+    }
+}
+
+test "a line for a terminal has no control characters" {
+    provide { std.sys.Clock.Fixed } {
+        let box = Inbox {}
+        let _ = box.add(Mail { from: "a\u{1b}[2J@x.com", to: ["b@x.com"], raw: std.bytes.of_str("Subject: =?utf-8?q?Gr=C3=BC=C3=9Fe=1B]0;x=07=E2=80=AE?=\r\n\r\n") })
+        assert box.mails[0].line() == "#1 from a?[2J@x.com to b@x.com: \"Grüße?]0;x??\""
+    }
+}
+
+test "the inbox keeps 500 messages" {
+    provide { std.sys.Clock.Fixed } {
+        let box = Inbox {}
+        for _ in 0..502 { let _ = box.add(Mail { from: "", to: [], raw: [] }) }
+        assert box.mails.len() == 500 && box.mails[0].message.id == 3 && box.last == 502
+    }
+}
+
+test "a message over SMTP" {
+    let lines: std.sync.Channel<str> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move lines)
+    provide { std.sys.Clock.Fixed, Lines(lines) } {
+        let box = Inbox {}
+        let c = conn(-1, true)
+        c.rx.push_str("EHLO x\r\nAUTH LOGIN\r\nYQ==\r\nYg==\r\nDATA\r\nMAIL FROM:<support@example.com> SIZE=1\r\nRCPT TO:<user@example.com>\r\nDATA\r\n$LETTER..dot\r\n.\r\nNONE\r\nQUIT\r\n")
+        c.go_on(mut box)
+        assert std.text.from_utf8_lossy(c.tx.view_of()) == "220 trap ESMTP (development mail catcher, nothing is delivered)\r\n250-trap\r\n250-8BITMIME\r\n250-AUTH PLAIN LOGIN\r\n250 SIZE 26214400\r\n334 VXNlcm5hbWU6\r\n334 UGFzc3dvcmQ6\r\n235 2.7.0 accepted\r\n503 5.5.1 RCPT first\r\n250 2.1.0 ok\r\n250 2.1.5 ok\r\n354 end with <CRLF>.<CRLF>\r\n250 2.0.0 ok: queued as 1\r\n502 5.5.2 not implemented\r\n221 bye\r\n"
+        assert box.mails.len() == 1 && box.mails[0].by_smtp && c.ends
+        let m = box.mails[0].message.clone()
+        assert m.mail_from == "support@example.com" && m.subject == "Reset your password" && m.instance == ""
+        assert std.text.from_utf8_lossy(box.mails[0].raw).ends_with("\n.dot\n")
+        assert (lines.recv() ?? "") == "#1 from support@example.com to user@example.com: \"Reset your password\""
+        assert address_in("TO: plain@example.com ") == "plain@example.com"
+    }
+}
+
+test "a message in pieces, and other logins" {
+    let lines: std.sync.Channel<str> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move lines)
+    provide { std.sys.Clock.Fixed, Lines(lines) } {
+        let box = Inbox {}
+        let c = conn(-1, true)
+        c.tx.clear()
+        c.rx.push_str("AUTH LOGIN YQ==\r\nYg==\r\nAUTH PLAIN\r\nAGEAYg==\r\nAUTH PLAIN AGEAYg==\r\n")
+        c.go_on(mut box)
+        assert std.text.from_utf8_lossy(c.tx.view_of()) == "334 UGFzc3dvcmQ6\r\n235 2.7.0 accepted\r\n334 \r\n235 2.7.0 accepted\r\n235 2.7.0 accepted\r\n"
+        for b in std.bytes.of_str("MAIL FROM:<>\r\nRCPT TO:<b@x.com>\r\nDATA\r\nSubject: s\r\n\r\none\r\n..\r\n.\r\nDATA\r\n") {
+            c.rx.push_byte(b)
+            c.go_on(mut box)
+        }
+        assert box.mails.len() == 1 && std.text.from_utf8_lossy(box.mails[0].raw) == "Subject: s\n\none\n.\n"
+        assert std.text.from_utf8_lossy(c.tx.view_of()).ends_with("queued as 1\r\n503 5.5.1 RCPT first\r\n")
+    }
+}
+
+test "the API" {
+    provide { std.sys.Clock.Fixed } {
+        let box = Inbox {}
+        assert body(box.answer("GET", "/api/messages")) == "[]\n"
+        let _ = box.add(letter())
+        let _ = box.add(Mail { from: "a@x.com", to: ["b@x.com"], raw: std.bytes.of_str("Subject: \"two\"\r\nReply-To: r@x.com\r\n\r\nhi\n") })
+        assert body(box.answer("GET", "/api/messages/2")) == "{\"id\":2,\"received\":\"1970-01-01T00:00:00Z\",\"mailFrom\":\"a@x.com\",\"rcptTo\":[\"b@x.com\"],\"from\":\"\",\"to\":\"\",\"replyTo\":\"r@x.com\",\"subject\":\"\\\"two\\\"\",\"text\":\"hi\\n\",\"size\":40}\n"
+        let all = body(box.answer("GET", "/api/messages"))
+        assert all.starts_with("[{\"id\":2,") && all.contains("{\"id\":1,") && !all.contains("\"text\"") && !all.contains("\"html\"")
+        let raw = box.answer("GET", "/api/messages/1/raw")
+        assert raw.kind == "message/rfc822" && body(raw) == LETTER && raw.more.contains("message-1.eml")
+        for path in ["/api/messages/3", "/api/messages/x", "/api/messages/", "/api/messages/1/x", "/nothing"] { assert box.answer("GET", path).status == "404 Not Found" }
+        for (method, path) in [("POST", "/api/messages"), ("PUT", "/"), ("DELETE", "/api/messages/1"), ("OPTIONS", "/api/messages")] { assert box.answer(method, path).status == "405 Method Not Allowed" }
+        assert body(box.answer("GET", "/")).starts_with("<!doctype html>")
+        assert box.answer("DELETE", "/api/messages").status == "204 No Content" && box.mails.len() == 0
+        assert box.add(letter()) == 3
+    }
+}
+
+test "the parts of a message" {
+    let p = read_mail("From: =?utf-8?q?J=C3=B6rg?= <a@x.com>\r\nSubject: =?utf-8?b?w6k=?=\r\n =?iso-8859-1?Q?_=E9?= end\r\nContent-Type: multipart/mixed; boundary=\"B\"\r\n\r\nbefore\r\n--B\r\nContent-Type: text/plain\r\nContent-Disposition: attachment\r\n\r\nno\r\n--B\r\nContent-Type: multipart/alternative; boundary=C\r\n\r\n--C\r\n\r\nplain=20\r\n--C\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<b>=C3=A9</b>=\r\n!\r\n--C--\r\n--B--\r\n", "X")
+    assert p.from == "Jörg <a@x.com>" && p.subject == "é é end"
+    assert p.text == "plain=20" && p.html == "<b>é</b>!"
+    assert read_mail("Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\naGVs\nbG8=\n", "X").text == "hello"
+    assert read_mail("no message", "X").text == "no message"
+}
+
+test "addresses that can't be used" {
+    provide { std.sys.Host } {
+        assert (try listen(Options { smtp: "nonsense" })) is .Err(Failed { address: "nonsense", .. })
+        let one = listen(Options { smtp: "127.0.0.1:0", web: "localhost:0" })?
+        assert one.web.starts_with("127.0.0.1:") && !one.web.ends_with(":0")
+        let again = try listen(Options { smtp: "127.0.0.1:0", web: one.web.clone() })
+        assert again is .Err(Failed { message: "address already in use", .. })
+        close(one.smtp_fd)
+        close(one.web_fd)
+    }
+}

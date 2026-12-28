@@ -1,0 +1,163 @@
+namespace mailtrap
+
+// The messages, and the answers of the web page and its API.
+
+/// How many messages the inbox keeps.
+const MOST: u64 = 500
+
+/// A message on its way to the inbox.
+pub struct Mail {
+    /// The sender and recipients that the mail server was given. The headers can have others.
+    pub from: str
+    pub to: Vec<str>
+    /// The message with its headers.
+    pub raw: Vec<u8>
+    /// Who sent it, when several programs share the inbox. A header with the name [[Inbox]] has in `header` goes before it.
+    pub instance: str = ""
+}
+
+/// A message as the API gives it.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json)
+pub struct Message {
+    pub id: i64
+    pub received: str
+    /// The sender and recipients that the mail server was given.
+    pub mail_from: str
+    pub rcpt_to: Vec<str>
+    /// These are from the headers.
+    pub from: str
+    pub to: str
+    @std.Json(omit_empty)
+    pub cc: str
+    @std.Json(omit_empty)
+    pub reply_to: str
+    pub subject: str
+    @std.Json(omit_empty)
+    pub instance: str
+    /// The first text and HTML parts.
+    @std.Json(omit_empty)
+    pub text: str
+    @std.Json(omit_empty)
+    pub html: str
+    /// How many bytes `raw` has.
+    pub size: u64
+}
+
+pub struct Caught {
+    pub message: Message
+    pub raw: Vec<u8>
+    /// Whether it came over SMTP, and not from `Program.next`.
+    pub by_smtp: bool
+}
+
+/// `#1 [blog] from a@example.com to b@example.com: "Hello"`, for a terminal.
+pub fn Caught.line(c: Caught) -> str {
+    let m = c.message
+    let who = if m.instance == "" { "" } else { " [${plain(m.instance)}]" }
+    "#${m.id}$who from ${plain(m.mail_from)} to ${plain(std.text.join(m.rcpt_to, ", "))}: \"${plain(m.subject)}\""
+}
+
+/// `s` with `?` for the characters that could do something to a terminal.
+priv fn plain(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() {
+        let hidden = c < 32 || (c >= 127 && c < 160) || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF
+        out.push(if hidden { "?" } else { std.text.from_scalar(c) })
+    }
+    out
+}
+
+pub struct Inbox {
+    /// Oldest first.
+    pub mails: Vec<Caught> = []
+    /// The number of the last message.
+    pub last: i64 = 0
+    /// The header that says who sent a message, when several programs share the inbox.
+    pub header: str = "X-Mailtrap-Instance"
+    /// What the inbox answers at `/`.
+    pub page: str = PAGE
+}
+
+/// Puts a message in the inbox and returns its number. The oldest one goes when there are more than 500.
+pub fn Inbox.add(mut box: Inbox, move mail: Mail, by_smtp: bool = false) -> i64 needs { std.sys.Clock } {
+    let p = read_mail(std.text.from_utf8_lossy(mail.raw), box.header)
+    box.last += 1
+    let message = Message {
+        id: box.last
+        received: std.time.format_rfc3339(std.sys.Clock.wall())
+        mail_from: mail.from.clone()
+        rcpt_to: mail.to.clone()
+        from: p.from.clone()
+        to: p.to.clone()
+        cc: p.cc.clone()
+        reply_to: p.reply_to.clone()
+        subject: p.subject.clone()
+        instance: if p.instance == "" { mail.instance.clone() } else { p.instance.clone() }
+        text: p.text.clone()
+        html: p.html.clone()
+        size: mail.raw.len()
+    }
+    box.mails.push(Caught { message, raw: mail.raw.clone(), by_smtp })
+    if box.mails.len() > MOST { let _ = box.mails.remove(0) ?? return box.last }
+    box.last
+}
+
+/// Puts a message in the inbox and tells the program.
+fn Inbox.catch_one(mut box: Inbox, move mail: Mail, by_smtp: bool) -> i64 needs { Program, std.sys.Clock } {
+    let n = box.add(mail, by_smtp)
+    Program.caught(box.mails[box.mails.len() - 1])
+    n
+}
+
+/// Takes what the program has.
+fn Inbox.take(mut box: Inbox) needs { Program, std.sys.Clock } { while Program.next() is .Some(mail) { let _ = box.catch_one(mail, false) } }
+
+/// An answer of the inbox: status, type, body, and more headers.
+struct Answer {
+    status: str = "200 OK"
+    kind: str = "application/json"
+    body: Vec<u8> = []
+    more: str = ""
+}
+
+priv fn text_answer(status: str, text: str, more: str = "") -> Answer {
+    Answer { status: status.clone(), kind: "text/plain; charset=utf-8", body: std.bytes.of_str(text), more: "X-Content-Type-Options: nosniff\r\n$more" }
+}
+
+fn Inbox.answer(mut box: Inbox, method: str, path: str) -> Answer {
+    let missing = text_answer("404 Not Found", "404 page not found\n")
+    let reads = method == "GET" || method == "HEAD"
+    let known = path == "/" || path == "/api/messages"
+    let rest: str = ""
+    if path.starts_with("/api/messages/") {
+        rest = path[14..path.len()].clone()
+        let parts = rest.split("/")
+        known = parts[0] != "" && (parts.len() == 1 || (parts.len() == 2 && parts[1] == "raw"))
+    }
+    if !known { return missing }
+    if path == "/api/messages" && method == "DELETE" {
+        box.mails = []
+        return Answer { status: "204 No Content", kind: "" }
+    }
+    if !reads { return text_answer("405 Method Not Allowed", "Method Not Allowed\n", "Allow: ${if path == "/api/messages" { "DELETE, GET, HEAD" } else { "GET, HEAD" }}\r\n") }
+    if path == "/" { return Answer { kind: "text/html; charset=utf-8", body: std.bytes.of_str(box.page) } }
+    if path == "/api/messages" {
+        let all: Vec<Message> = []
+        for k in 0..box.mails.len() {
+            let m = box.mails[box.mails.len() - 1 - k].message.clone()
+            m.text = ""
+            m.html = ""
+            all.push(m)
+        }
+        return Answer { body: std.bytes.of_str("${std.json.encode(all)}\n") }
+    }
+    let whole = rest.ends_with("/raw")
+    let id = std.num.parse_i64(if whole { rest[0..rest.len() - 4].clone() } else { rest.clone() }) ?? return missing
+    for m in box.mails {
+        if m.message.id != id { continue }
+        if !whole { return Answer { body: std.bytes.of_str("${std.json.encode(m.message)}\n") } }
+        return Answer { kind: "message/rfc822", body: m.raw.clone(), more: "Content-Disposition: inline; filename=\"message-$id.eml\"\r\n" }
+    }
+    missing
+}

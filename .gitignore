@@ -1,4 +1,6 @@
 out/
 logs/
+build/
 .blood/
+__pycache__/
 .DS_Store

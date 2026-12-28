@@ -1,0 +1,14 @@
+/// A program that catches its own mail with the package `mailtrap`. tests/run.py fills in the address and the commit.
+Package {
+    name: "consumer"
+    entry: "consumer.main"
+    toolchain: "0.0.25"
+    deps: [
+        Dep { name: "mailtrap", source: .Git { url: "URL", rev: "COMMIT" }, caps: [.Clock, .Net] }
+        Dep { name: "mail", source: .Git { url: "https://github.com/benallfree/blood-mail.git", rev: "f9a367013a909845694e7c74f2c752e226915768" }, caps: [.Clock, .Fs, .Net, .Process, .Random] }
+    ]
+    grants: [
+        Grant { via: ["mail", "tls"], caps: [.Fs] }
+        Grant { via: ["mail", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

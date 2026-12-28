@@ -1,0 +1,141 @@
+namespace mailtrap
+
+// Listens on two addresses, SMTP and the inbox, on one thread: one loop over a few connections that don't block.
+
+pub struct Options {
+    /// Where SMTP clients connect. Port 0 takes a free one.
+    pub smtp: str = "127.0.0.1:1025"
+    /// Where the inbox and its API are.
+    pub web: str = "127.0.0.1:8025"
+}
+
+/// The program around the trap. [[serve]] calls these on its own thread, `next` and `stopping` about every 25 ms.
+pub service Program {
+    /// A message that the program has for the inbox, without SMTP. It is asked again until there is none.
+    fn next() -> Option<Mail>
+    /// Called for each message in the inbox, whichever way it came.
+    fn caught(mail: Caught)
+    /// Whether [[serve]] should return.
+    fn stopping() -> bool
+}
+
+/// The two listening sockets, from [[listen]]. `Listeners {}` has none: the inbox then only takes what the program has.
+pub struct Listeners {
+    priv smtp_fd: i32 = -1
+    priv web_fd: i32 = -1
+    /// The addresses, with the port that was taken in place of 0.
+    pub smtp: str = ""
+    pub web: str = ""
+}
+
+/// Why an address can't be used.
+@derive(Eq, Show)
+pub struct Failed {
+    pub address: str
+    pub message: str
+}
+
+/// Takes the two addresses, or neither.
+pub fn listen(options: Options) -> Listeners needs { std.sys.Net } fails { Failed } {
+    let smtp = open(options.smtp)?
+    let web = try { open(options.web)? } catch {
+        Failed { address, message } => {
+            close(smtp.0)
+            fail Failed { address, message }
+        }
+    }
+    Listeners { smtp_fd: smtp.0, web_fd: web.0, smtp: smtp.1.clone(), web: web.1.clone() }
+}
+
+/// Catches mail until `Program.stopping`, then closes the sockets.
+pub fn serve(on: Listeners, mut box: Inbox) needs { Program, std.sys.Clock, std.sys.Net } {
+    let conns: Vec<Conn> = []
+    while !Program.stopping() {
+        box.take()
+        for (fd, smtp) in [(on.smtp_fd, true), (on.web_fd, false)] {
+            if fd >= 0 { while (try accept(fd)) is .Ok(c) { conns.push(conn(c, smtp)) } }
+        }
+        let busy = false
+        let open: Vec<Conn> = []
+        while (try conns.pop()) is .Ok(c) {
+            let got = read_some(c.fd, mut c.rx)
+            let gone = got is .Some(0)
+            if got is .Some(n) {
+                if n > 0 {
+                    busy = true
+                    c.go_on(mut box)
+                }
+            }
+            let sent = write_some(c.fd, mut c.tx)
+            if gone || !sent || (c.ends && c.tx.len() == 0) || c.rx.len() + c.raw.len() > LARGEST { close(c.fd) } else { open.push(c) }
+        }
+        conns = open
+        if !busy { std.sys.Clock.sleep(std.time.millis(if conns.len() > 0 { 5 } else { 25 })) }
+    }
+    for c in conns { close(c.fd) }
+    for fd in [on.smtp_fd, on.web_fd] { if fd >= 0 { close(fd) } }
+}
+
+// ---- Sockets ---------------------------------------------------------------------------------
+
+/// Listens on `host:port`. Returns the socket and its address.
+priv fn open(address: str) -> (i32, str) needs { std.sys.Net } fails { Failed } {
+    let whole = if address.starts_with(":") { "0.0.0.0$address" } else if address.starts_with("localhost:") { "127.0.0.1${address[9..address.len()]}" } else { address.clone() }
+    let at = std.sys.SocketAddr.parse(whole) ?? fail Failed { address: address.clone(), message: "not an IP address and a port" }
+    let f = match try std.sys.Net.listen(at, std.sys.ListenOptions {}) {
+        .Ok(f) => f
+        .Err(e) => fail Failed { address: address.clone(), message: reason(e.kind) }
+    }
+    if (try std.sys.Net.set_nonblocking(f, true)) is .Err(e) {
+        std.sys.Net.close_quiet(move f)
+        fail Failed { address: address.clone(), message: reason(e.kind) }
+    }
+    if whole.ends_with(":0") { whole = "${whole[0..whole.len() - 1]}${std.sys.Net.local_port(f) ?? 0}" }
+    (std.os.into_raw(move f), whole)
+}
+
+priv fn reason(k: std.sys.IoKind) -> str {
+    match k {
+        .Denied => "permission denied"
+        .Other(code) => if code == 48 || code == 98 { "address already in use" } else if code == 49 || code == 99 { "can't assign requested address" } else { k.message() }
+        _ => k.message()
+    }
+}
+
+priv fn accept(door: i32) -> i32 needs { std.sys.Net } fails { std.sys.IoError } {
+    let f = std.os.from_raw(door)
+    let got = try std.sys.Net.accept_nonblocking(f)
+    let _ = std.os.into_raw(move f)
+    match got {
+        .Ok(c) => std.os.into_raw(move c)
+        .Err(e) => fail e
+    }
+}
+
+/// How many bytes came; `None` when there is nothing yet, 0 at the end.
+priv fn read_some(fd: i32, mut into: std.bytes.Bytes) -> Option<u64> needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let got: Option<u64> = match try std.sys.Net.recv_upto(f, mut into, 65536) {
+        .Ok(n) => .Some(n)
+        .Err(e) => if e.kind is .WouldBlock { .None } else { .Some(0) }
+    }
+    let _ = std.os.into_raw(move f)
+    got
+}
+
+/// Sends what fits. False when the other side is gone.
+priv fn write_some(fd: i32, mut tx: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+    if tx.len() == 0 { return true }
+    let f = std.os.from_raw(fd)
+    let ok = match try std.sys.Net.send_from(f, tx, 0) {
+        .Ok(n) => {
+            tx.consume(n)
+            true
+        }
+        .Err(e) => e.kind is .WouldBlock
+    }
+    let _ = std.os.into_raw(move f)
+    ok
+}
+
+priv fn close(fd: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(fd)) }

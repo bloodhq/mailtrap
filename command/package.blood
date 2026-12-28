@@ -1,0 +1,7 @@
+Package {
+    name: "command"
+    version: "0.1.0"
+    entry: "command.main"
+    caps: [.Clock, .Env, .Net, .Stdio]
+    deps: [Dep { name: "mailtrap", caps: [.Clock, .Net] }]
+}
