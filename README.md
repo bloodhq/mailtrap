@@ -1,10 +1,65 @@
 # blood-mailtrap
 
-A mail server for development, written in [Blood](https://github.com/anomalyco/blood) 0.0.25. It accepts any login and message over SMTP, delivers nothing, and shows the messages on a web page with a JSON API. It is a command, and a package named `mailtrap` for Blood programs.
+A mail server for development, written in [Blood](https://github.com/anomalyco/blood) 0.0.25. It accepts any login and message over SMTP, delivers nothing, and shows the messages on a web page with a JSON API. It is a package named `mailtrap` for Blood programs, and a command that [runs without writing one](#run-the-command).
 
 ![The inbox with three messages, one of them open](docs/inbox.jpg)
 
-## Run it
+## Install
+
+### Command line
+
+```bash
+blood pkg add github:benallfree/blood-mailtrap@v0.1.0 --name mailtrap --caps Clock,Net
+```
+
+This adds the package to `package.blood` and records the exact commit in `package.lock`.
+
+### By hand
+
+Add this to `package.blood`:
+
+```blood
+deps: [
+    Dep {
+        name: "mailtrap"
+        source: .Git {
+            url: "https://github.com/benallfree/blood-mailtrap.git"
+            tag: "v0.1.0"
+        }
+        caps: [.Clock, .Net]
+    }
+]
+```
+
+Then run `blood pkg lock`.
+
+## Use
+
+The program provides a `mailtrap.Program`, and runs `serve` on a thread of its own:
+
+```blood
+layer Mine: mailtrap.Program needs { std.sys.Stdio } {
+    fn next() -> Option<mailtrap.Mail> { .None }
+    fn caught(mail: mailtrap.Caught) { std.sys.Stdio.eprintln(mail.line()) }
+    fn stopping() -> bool { false }
+}
+
+fn trap() needs { std.sys.Clock, std.sys.Net, std.sys.Stdio } fails { mailtrap.Failed } {
+    let on = mailtrap.listen(mailtrap.Options {})?
+    let box = mailtrap.Inbox {}
+    provide { Mine } { mailtrap.serve(on, mut box) }
+}
+```
+
+- `next` gives the trap a message without SMTP.
+- `caught` is called for each message.
+- `serve` returns once `stopping` is true.
+
+`listen` fails with `Failed { address, message }`, for example when a port is taken. With port 0 it takes a free one, and `on.smtp` and `on.web` have the addresses. `serve(mailtrap.Listeners {}, mut box)` runs without ports, only with what `next` gives. `Inbox` has `header`, the header with the program's name, and `page`, the HTML of the web page.
+
+[tests/consumer](tests/consumer) is a whole program that sends itself a message with [`mail`](https://github.com/benallfree/blood-mail) and stops.
+
+## Run the command
 
 There is no download yet. Build the command from a checkout, with Blood and Clang 16 or later:
 
@@ -83,46 +138,6 @@ curl http://127.0.0.1:8025/api/messages
 `mailFrom` and `rcptTo` are what the client gave the server, so Bcc recipients are in `rcptTo`. `from`, `to`, `cc`, `replyTo` and `subject` come from the headers. `cc`, `replyTo`, `instance`, `text` and `html` are left out when they are empty.
 
 When several programs share an inbox, each can put its name in the header `X-Mailtrap-Instance`. The page then shows the name as `instance` and can filter by it.
-
-## Use it in a program
-
-In `package.blood`, with the address of this repository and the commit you want:
-
-```blood
-deps: [
-    Dep {
-        name: "mailtrap"
-        source: .Git { url: "URL", rev: "COMMIT" }
-        caps: [.Clock, .Net]
-    }
-]
-```
-
-Then run `blood pkg lock`.
-
-The program provides a `mailtrap.Program`, and runs `serve` on a thread of its own:
-
-```blood
-layer Mine: mailtrap.Program needs { std.sys.Stdio } {
-    fn next() -> Option<mailtrap.Mail> { .None }
-    fn caught(mail: mailtrap.Caught) { std.sys.Stdio.eprintln(mail.line()) }
-    fn stopping() -> bool { false }
-}
-
-fn trap() needs { std.sys.Clock, std.sys.Net, std.sys.Stdio } fails { mailtrap.Failed } {
-    let on = mailtrap.listen(mailtrap.Options {})?
-    let box = mailtrap.Inbox {}
-    provide { Mine } { mailtrap.serve(on, mut box) }
-}
-```
-
-- `next` gives the trap a message without SMTP.
-- `caught` is called for each message.
-- `serve` returns once `stopping` is true.
-
-`listen` fails with `Failed { address, message }`, for example when a port is taken. With port 0 it takes a free one, and `on.smtp` and `on.web` have the addresses. `serve(mailtrap.Listeners {}, mut box)` runs without ports, only with what `next` gives. `Inbox` has `header`, the header with the program's name, and `page`, the HTML of the web page.
-
-[tests/consumer](tests/consumer) is a whole program that sends itself a message with [`mail`](https://github.com/benallfree/blood-mail) and stops.
 
 ## Limits
 
