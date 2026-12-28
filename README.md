@@ -9,7 +9,7 @@ A mail server for development, written in [Blood](https://github.com/anomalyco/b
 ### Command line
 
 ```bash
-blood pkg add github:benallfree/blood-mailtrap --rev 75ac44f095cfb6d7e9e4516552fbc6c830999775 --name mailtrap --caps Clock,Net
+blood pkg add github:bloodhq/mailtrap --rev 75ac44f095cfb6d7e9e4516552fbc6c830999775 --caps Clock,Net
 ```
 
 This adds the package to `package.blood` and records the exact commit in `package.lock`.
@@ -23,7 +23,7 @@ deps: [
     Dep {
         name: "mailtrap"
         source: .Git {
-            url: "https://github.com/benallfree/blood-mailtrap.git"
+            url: "https://github.com/bloodhq/mailtrap.git"
             rev: "75ac44f095cfb6d7e9e4516552fbc6c830999775"
         }
         caps: [.Clock, .Net]
@@ -57,7 +57,7 @@ fn trap() needs { std.sys.Clock, std.sys.Net, std.sys.Stdio } fails { mailtrap.F
 
 `listen` fails with `Failed { address, message }`, for example when a port is taken. With port 0 it takes a free one, and `on.smtp` and `on.web` have the addresses. `serve(mailtrap.Listeners {}, mut box)` runs without ports, only with what `next` gives. `Inbox` has `header`, the header with the program's name, and `page`, the HTML of the web page.
 
-[tests/consumer](tests/consumer) is a whole program that sends itself a message with [`mail`](https://github.com/benallfree/blood-mail) and stops.
+[tests/consumer](tests/consumer) is a whole program that sends itself a message with [`mail`](https://github.com/bloodhq/mail) and stops.
 
 ## Run the command
 

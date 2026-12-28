@@ -7,7 +7,7 @@ import json, sys
 
 version, sums, folder = sys.argv[1:4]
 hashes = {name: hash for hash, name in (line.split() for line in open(sums))}
-home = "https://github.com/benallfree/blood-mailtrap"
+home = "https://github.com/bloodhq/mailtrap"
 about = "Mail server for development that shows caught mail on a web page"
 
 
