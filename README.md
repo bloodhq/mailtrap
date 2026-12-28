@@ -61,7 +61,7 @@ fn trap() needs { std.sys.Clock, std.sys.Net, std.sys.Stdio } fails { mailtrap.F
 
 ## Run the command
 
-On a Mac with Apple silicon, download it:
+On a Mac with Apple silicon and macOS 15 or later, download it:
 
 ```bash
 curl -L https://github.com/benallfree/blood-mailtrap/releases/download/v0.1.0/mailtrap-macos-arm64.tar.gz | tar xz
