@@ -2,9 +2,11 @@
 
 A mail server for development, written in [Blood](https://github.com/anomalyco/blood) 0.0.25. It accepts any login and message over SMTP, delivers nothing, and shows the messages on a web page with a JSON API. It is a command, and a package named `mailtrap` for Blood programs.
 
+![The inbox with three messages, one of them open](docs/inbox.jpg)
+
 ## Run it
 
-From a checkout, with Blood and Clang 16 or later:
+There is no download yet. Build the command from a checkout, with Blood and Clang 16 or later:
 
 ```bash
 blood build command.main -o out/mailtrap
@@ -14,13 +16,45 @@ blood build command.main -o out/mailtrap
 out/mailtrap
 ```
 
-The inbox is at <http://127.0.0.1:8025>, and programs send their mail to 127.0.0.1, port 1025, without TLS. Any user and password will do, with PLAIN or LOGIN. It prints a line for each message and runs until Ctrl-C. `--web` and `--smtp` change the addresses:
+It prints the two addresses, then a line for each message, and runs until Ctrl-C:
+
+```text
+Inbox http://127.0.0.1:8025, SMTP 127.0.0.1:1025. Mail is caught, not delivered.
+#1 [website] from support@example.com to ann@example.com: "Reset your password"
+```
+
+`--web` and `--smtp` change the addresses:
 
 ```bash
 out/mailtrap --web 127.0.0.1:9025 --smtp 127.0.0.1:9026
 ```
 
 Anyone who can reach the two ports can read and delete the mail. An address such as `:8025` is open to the network.
+
+## Send mail to it
+
+Give your app these SMTP settings in development:
+
+| Setting | Value |
+|---|---|
+| Host | `127.0.0.1` |
+| Port | `1025` |
+| TLS and STARTTLS | off |
+| User and password | anything, or none. PLAIN and LOGIN work |
+
+To try it without an app:
+
+```bash
+printf 'From: app@example.com\r\nTo: ann@example.com\r\nSubject: Hello\r\n\r\nHello Ann\r\n' | curl smtp://127.0.0.1:1025 --mail-from app@example.com --mail-rcpt ann@example.com -T -
+```
+
+Then open <http://127.0.0.1:8025>. New messages appear within 2 seconds. A message has the tabs HTML, Text and Raw, and Clear deletes all messages.
+
+A test can read the mail that an app sent through the API:
+
+```bash
+curl http://127.0.0.1:8025/api/messages
+```
 
 ## API
 
