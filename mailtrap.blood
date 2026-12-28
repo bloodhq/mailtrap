@@ -97,7 +97,7 @@ priv fn open(address: str) -> (i32, str) needs { std.sys.Net } fails { Failed } 
 priv fn reason(k: std.sys.IoKind) -> str {
     match k {
         .Denied => "permission denied"
-        .Other(code) => if code == 48 || code == 98 { "address already in use" } else if code == 49 || code == 99 { "can't assign requested address" } else { k.message() }
+        .Other(code) => if code == std.os.EADDRINUSE { "address already in use" } else if code == std.os.EADDRNOTAVAIL { "can't assign requested address" } else { k.message() }
         _ => k.message()
     }
 }

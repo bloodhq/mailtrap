@@ -5,7 +5,9 @@ from GitHub.
 
 It needs Python 3.8, git, and Blood at ~/.blood/bin/blood or in $BLOOD.
 
-  python3 tests/run.py [command] [consumer] [--url URL]
+  python3 tests/run.py [command] [consumer] [--program FILE] [--url URL]
+
+`--program` tests a file that is built already.
 """
 import argparse, concurrent.futures, http.client, json, os, re, shutil, smtplib, socket, subprocess, sys, tempfile, time
 
@@ -30,21 +32,25 @@ def step(what, args, cwd, env={}):
     return r.stdout
 
 
-def command(root):
-    program = f"{root}/mailtrap"
-    step("build the command", [BLOOD, "build", "command.main", "-o", program], REPO)
+def command(root, program):
+    if program: program = os.path.abspath(program)
+    else:
+        program = f"{root}/blood-mailtrap{'.exe' if os.name == 'nt' else ''}"
+        step("build the command", [BLOOD, "build", "command.main", "-o", program], REPO)
     r = subprocess.run([program, "--nothing"], capture_output=True, text=True, timeout=20)
-    same("an unknown option", (r.returncode, r.stderr), (2, "mailtrap: can't use `--nothing`; see mailtrap --help\n"))
+    same("an unknown option", (r.returncode, r.stderr), (2, "blood-mailtrap: can't use `--nothing`; see blood-mailtrap --help\n"))
     r = subprocess.run([program, "--help"], capture_output=True, text=True, timeout=20)
-    same("help", (r.returncode, r.stdout.startswith("mailtrap [--smtp ADDRESS]")), (0, True))
+    same("help", (r.returncode, r.stdout.startswith("blood-mailtrap [--smtp ADDRESS]")), (0, True))
+    r = subprocess.run([program, "--version"], capture_output=True, text=True, timeout=20)
+    same("the version", bool(re.fullmatch(r"blood-mailtrap \d+\.\d+\.\d+\n", r.stdout)), True)
     held = socket.create_server(("127.0.0.1", 0))
     taken = f"127.0.0.1:{held.getsockname()[1]}"
     r = subprocess.run([program, "--smtp", "127.0.0.1:0", "--web", taken], capture_output=True, text=True, timeout=20)
-    same("a port that is taken", (r.returncode, r.stderr), (1, f"mailtrap: {taken}: address already in use\n"))
+    same("a port that is taken", (r.returncode, r.stderr), (1, f"blood-mailtrap: {taken}: address already in use\n"))
     held.close()
 
     with open(f"{root}/said", "w") as out: p = subprocess.Popen([program, "--smtp", "127.0.0.1:0", "--web", "127.0.0.1:0"], stdout=out, stderr=out)
-    said = lambda: open(f"{root}/said").read()
+    said = lambda: open(f"{root}/said", encoding="utf-8").read()
     try:
         for _ in range(200):
             if "\n" in said() or p.poll() is not None: break
@@ -127,10 +133,11 @@ def consumer(root, url):
 
 a = argparse.ArgumentParser()
 a.add_argument("parts", nargs="*")
+a.add_argument("--program")
 a.add_argument("--url", default=f"file://{REPO}")
 a = a.parse_args()
 with tempfile.TemporaryDirectory(prefix="mailtrap-") as root:
-    if not a.parts or "command" in a.parts: command(root)
+    if not a.parts or "command" in a.parts: command(root, a.program)
     if not a.parts or "consumer" in a.parts: consumer(root, a.url)
 print(f"{checks} checks, {wrong} wrong")
 sys.exit(wrong > 0)

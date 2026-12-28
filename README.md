@@ -9,7 +9,7 @@ A mail server for development, written in [Blood](https://github.com/anomalyco/b
 ### Command line
 
 ```bash
-blood pkg add github:benallfree/blood-mailtrap@v0.1.0 --name mailtrap --caps Clock,Net
+blood pkg add github:benallfree/blood-mailtrap@v0.1.1 --name mailtrap --caps Clock,Net
 ```
 
 This adds the package to `package.blood` and records the exact commit in `package.lock`.
@@ -24,7 +24,7 @@ deps: [
         name: "mailtrap"
         source: .Git {
             url: "https://github.com/benallfree/blood-mailtrap.git"
-            tag: "v0.1.0"
+            tag: "v0.1.1"
         }
         caps: [.Clock, .Net]
     }
@@ -61,24 +61,31 @@ fn trap() needs { std.sys.Clock, std.sys.Net, std.sys.Stdio } fails { mailtrap.F
 
 ## Run the command
 
-On a Mac with Apple silicon and macOS 15 or later, download it:
+With [Homebrew](https://brew.sh), on macOS 15 or later or on Linux:
 
 ```bash
-curl -L https://github.com/benallfree/blood-mailtrap/releases/download/v0.1.0/mailtrap-macos-arm64.tar.gz | tar xz
+brew install benallfree/tap/blood-mailtrap
 ```
 
-```bash
-./mailtrap
+With [Scoop](https://scoop.sh), on Windows:
+
+```powershell
+scoop bucket add benallfree https://github.com/benallfree/scoop-bucket
+scoop install blood-mailtrap
 ```
 
-Or build it from a checkout, with Blood and Clang 16 or later:
+Or download the file for your computer from [Releases](https://github.com/benallfree/blood-mailtrap/releases). Then:
 
 ```bash
-blood build command.main -o out/mailtrap
+blood-mailtrap
 ```
 
+`brew services start blood-mailtrap` keeps it running in the background.
+
+To build it from a checkout, with Blood and Clang 16 or later:
+
 ```bash
-out/mailtrap
+blood build command.main -o out/blood-mailtrap
 ```
 
 It prints the two addresses, then a line for each message, and runs until Ctrl-C:
@@ -91,7 +98,7 @@ Inbox http://127.0.0.1:8025, SMTP 127.0.0.1:1025. Mail is caught, not delivered.
 `--web` and `--smtp` change the addresses:
 
 ```bash
-out/mailtrap --web 127.0.0.1:9025 --smtp 127.0.0.1:9026
+blood-mailtrap --web 127.0.0.1:9025 --smtp 127.0.0.1:9026
 ```
 
 Anyone who can reach the two ports can read and delete the mail. An address such as `:8025` is open to the network.
@@ -172,7 +179,9 @@ The second builds the command and sends it mail with Python's `smtplib`. It also
 
 [tests/compare.py](tests/compare.py) gives two running traps the same SMTP lines and requests and compares their answers. The other one is the Go trap in [PocketOne](https://github.com/pocketonehq/pocketone), `ext/mailtrap`, which this one follows.
 
-Results on 2026-12-28 on a Mac with macOS 27.2: 8 unit tests and the 26 checks of `run.py` pass, and `compare.py` found no differences in 61 answers. A message of 20.5 MB took 3 to 5 s, with a load average of about 400.
+Results on 2026-12-28 on a Mac with macOS 27.2: 8 unit tests and the 27 checks of `run.py` pass, and `compare.py` found no differences in 61 answers. A message of 20.5 MB took 3 to 5 s, with a load average of about 400.
+
+It isn't connected with the company Mailtrap or its programs.
 
 ## License
 

@@ -1,0 +1,99 @@
+# Builds the command on each platform, tests that same file there, and makes a release when a tag is pushed.
+name: build
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    name: ${{ matrix.file }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { file: macos-arm64, os: macos-15, blood: macos-arm64.tar.gz, target: macos-arm64 }
+          # Built and tested on Apple silicon, with Rosetta.
+          - { file: macos-x64, os: macos-15, blood: macos-arm64.tar.gz, target: macos-x64, cpu: generic }
+          # Static files, so that they don't depend on the version of glibc.
+          - { file: linux-x64, os: ubuntu-24.04, blood: linux-x86_64.tar.gz, target: x86_64-unknown-linux-musl, cpu: generic }
+          - { file: linux-arm64, os: ubuntu-24.04-arm, blood: linux-arm64.tar.gz, target: aarch64-unknown-linux-musl, cpu: generic }
+          - { file: windows-x64, os: windows-2025, blood: windows-x86_64.zip, target: windows-x64, cpu: generic, exe: .exe }
+    defaults:
+      run:
+        shell: bash
+    env:
+      BLOOD_VERSION: 0.0.25
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Install Blood
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          file="blood-$BLOOD_VERSION-${{ matrix.blood }}"
+          mkdir -p "$RUNNER_TEMP/get" "$RUNNER_TEMP/blood"
+          cd "$RUNNER_TEMP/get"
+          gh release download "v$BLOOD_VERSION" -R anomalyco/blood -p "$file" -p SHA256SUMS.txt
+          grep "  $file\$" SHA256SUMS.txt > one.txt
+          if command -v sha256sum >/dev/null; then sha256sum -c one.txt; else shasum -a 256 -c one.txt; fi
+          case "$file" in *.zip) 7z x -y -o"$RUNNER_TEMP/blood" "$file" ;; *) tar -xzf "$file" -C "$RUNNER_TEMP/blood" ;; esac
+          found=$(find "$RUNNER_TEMP/blood" -name "blood${{ matrix.exe }}" -type f | head -n 1)
+          dir=$(dirname "$found")
+          if command -v cygpath >/dev/null; then dir=$(cygpath -w "$dir"); fi
+          echo "$dir" >> "$GITHUB_PATH"
+          echo "BLOOD=$dir/blood${{ matrix.exe }}" >> "$GITHUB_ENV"
+      - name: Install the C library for static files
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-dev
+      - run: blood --version && clang --version
+      - run: blood check && blood lint
+      - run: blood test
+      - name: Build
+        run: |
+          mkdir -p out
+          ${{ matrix.cpu && format('export BLOOD_CPU={0}', matrix.cpu) || '' }}
+          blood build command.main --target ${{ matrix.target }} -o out/blood-mailtrap${{ matrix.exe }}
+      - name: Test the file
+        run: |
+          python=$(command -v python3 || command -v python)
+          "$python" tests/run.py command --program out/blood-mailtrap${{ matrix.exe }}
+      - name: Use the package from another project
+        if: matrix.file == 'linux-x64'
+        run: python3 tests/run.py consumer
+      - name: Pack
+        run: |
+          cp LICENSE README.md out/
+          cd out
+          if [ "$RUNNER_OS" = Windows ]; then 7z a blood-mailtrap-${{ matrix.file }}.zip blood-mailtrap.exe LICENSE README.md
+          else tar -czf blood-mailtrap-${{ matrix.file }}.tar.gz blood-mailtrap LICENSE README.md; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.file }}
+          path: out/blood-mailtrap-*
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          grep -q "\"${GITHUB_REF_NAME#v}\"" command/main.blood
+          cd files && sha256sum blood-mailtrap-* > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
+          python3 tools/packages.py "${GITHUB_REF_NAME#v}" files/SHA256SUMS.txt files
+          gh release create "$GITHUB_REF_NAME" files/* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

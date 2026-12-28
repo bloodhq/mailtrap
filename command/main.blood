@@ -1,12 +1,15 @@
 namespace command
 
+const VERSION: str = "0.1.1"
+
 const HELP: str = """
-    mailtrap [--smtp ADDRESS] [--web ADDRESS]
+    blood-mailtrap [--smtp ADDRESS] [--web ADDRESS]
 
     Takes any login and message over SMTP, delivers nothing, and shows the messages on a web page.
 
       --smtp ADDRESS   where mail programs connect (127.0.0.1:1025)
       --web ADDRESS    where the page and its API are (127.0.0.1:8025)
+      --version        print the version
 
     """
 
@@ -29,8 +32,12 @@ pub fn main() -> u8 {
                 say(HELP)
                 return 0
             }
+            if args[i] == "--version" {
+                say("blood-mailtrap $VERSION\n")
+                return 0
+            }
             if (args[i] != "--smtp" && args[i] != "--web") || i + 1 == args.len() {
-                std.sys.Stdio.eprintln("mailtrap: can't use `${args[i]}`; see mailtrap --help")
+                std.sys.Stdio.eprintln("blood-mailtrap: can't use `${args[i]}`; see blood-mailtrap --help")
                 return 2
             }
             if args[i] == "--smtp" { options.smtp = args[i + 1].clone() } else { options.web = args[i + 1].clone() }
@@ -38,7 +45,7 @@ pub fn main() -> u8 {
         }
         let on = try { mailtrap.listen(options)? } catch {
             mailtrap.Failed { address, message } => {
-                std.sys.Stdio.eprintln("mailtrap: $address: $message")
+                std.sys.Stdio.eprintln("blood-mailtrap: $address: $message")
                 return 1
             }
         }
