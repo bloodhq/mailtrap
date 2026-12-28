@@ -9,7 +9,7 @@ A mail server for development, written in [Blood](https://github.com/anomalyco/b
 ### Command line
 
 ```bash
-blood pkg add github:bloodhq/mailtrap --rev 75ac44f095cfb6d7e9e4516552fbc6c830999775 --caps Clock,Net
+blood pkg add github:bloodhq/mailtrap@v0.1.0 --caps Clock,Net
 ```
 
 This adds the package to `package.blood` and records the exact commit in `package.lock`.
@@ -24,7 +24,7 @@ deps: [
         name: "mailtrap"
         source: .Git {
             url: "https://github.com/bloodhq/mailtrap.git"
-            rev: "75ac44f095cfb6d7e9e4516552fbc6c830999775"
+            tag: "v0.1.0"
         }
         caps: [.Clock, .Net]
     }
