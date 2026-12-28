@@ -9,7 +9,7 @@ A mail server for development, written in [Blood](https://github.com/anomalyco/b
 ### Command line
 
 ```bash
-blood pkg add github:benallfree/blood-mailtrap@v0.1.1 --name mailtrap --caps Clock,Net
+blood pkg add github:benallfree/blood-mailtrap --rev 75ac44f095cfb6d7e9e4516552fbc6c830999775 --name mailtrap --caps Clock,Net
 ```
 
 This adds the package to `package.blood` and records the exact commit in `package.lock`.
@@ -24,7 +24,7 @@ deps: [
         name: "mailtrap"
         source: .Git {
             url: "https://github.com/benallfree/blood-mailtrap.git"
-            tag: "v0.1.1"
+            rev: "75ac44f095cfb6d7e9e4516552fbc6c830999775"
         }
         caps: [.Clock, .Net]
     }
@@ -61,31 +61,16 @@ fn trap() needs { std.sys.Clock, std.sys.Net, std.sys.Stdio } fails { mailtrap.F
 
 ## Run the command
 
-With [Homebrew](https://brew.sh), on macOS 15 or later or on Linux:
-
-```bash
-brew install benallfree/tap/blood-mailtrap
-```
-
-With [Scoop](https://scoop.sh), on Windows:
-
-```powershell
-scoop bucket add benallfree https://github.com/benallfree/scoop-bucket
-scoop install blood-mailtrap
-```
-
-Or download the file for your computer from [Releases](https://github.com/benallfree/blood-mailtrap/releases). Then:
-
-```bash
-blood-mailtrap
-```
-
-`brew services start blood-mailtrap` keeps it running in the background.
-
 To build it from a checkout, with Blood and Clang 16 or later:
 
 ```bash
 blood build command.main -o out/blood-mailtrap
+```
+
+Then:
+
+```bash
+out/blood-mailtrap
 ```
 
 It prints the two addresses, then a line for each message, and runs until Ctrl-C:
@@ -98,7 +83,7 @@ Inbox http://127.0.0.1:8025, SMTP 127.0.0.1:1025. Mail is caught, not delivered.
 `--web` and `--smtp` change the addresses:
 
 ```bash
-blood-mailtrap --web 127.0.0.1:9025 --smtp 127.0.0.1:9026
+out/blood-mailtrap --web 127.0.0.1:9025 --smtp 127.0.0.1:9026
 ```
 
 Anyone who can reach the two ports can read and delete the mail. An address such as `:8025` is open to the network.
