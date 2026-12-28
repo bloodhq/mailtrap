@@ -61,7 +61,17 @@ fn trap() needs { std.sys.Clock, std.sys.Net, std.sys.Stdio } fails { mailtrap.F
 
 ## Run the command
 
-There is no download yet. Build the command from a checkout, with Blood and Clang 16 or later:
+On a Mac with Apple silicon, download it:
+
+```bash
+curl -L https://github.com/benallfree/blood-mailtrap/releases/download/v0.1.0/mailtrap-macos-arm64.tar.gz | tar xz
+```
+
+```bash
+./mailtrap
+```
+
+Or build it from a checkout, with Blood and Clang 16 or later:
 
 ```bash
 blood build command.main -o out/mailtrap
@@ -163,3 +173,7 @@ The second builds the command and sends it mail with Python's `smtplib`. It also
 [tests/compare.py](tests/compare.py) gives two running traps the same SMTP lines and requests and compares their answers. The other one is the Go trap in [PocketOne](https://github.com/pocketonehq/pocketone), `ext/mailtrap`, which this one follows.
 
 Results on 2026-12-28 on a Mac with macOS 27.2: 8 unit tests and the 26 checks of `run.py` pass, and `compare.py` found no differences in 61 answers. A message of 20.5 MB took 3 to 5 s, with a load average of about 400.
+
+## License
+
+[MIT](LICENSE)
